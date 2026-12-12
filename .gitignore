@@ -1,0 +1,7 @@
+# secrets
+.env
+
+# local data
+data/
+
+.DS_Store
