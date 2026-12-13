@@ -1,0 +1,75 @@
+services:
+  rustfs:
+    image: rustfs/rustfs:1.0.0-beta.8
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "${RUSTFS_API_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes: [rustfs-data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:9000/health"]
+      interval: 10s
+      retries: 10
+
+  create-buckets:
+    image: amazon/aws-cli:2.42.6
+    depends_on: { rustfs: { condition: service_healthy } }
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_REGION: ${AWS_REGION}
+    entrypoint: ["/bin/sh", "-c",
+      "aws s3 mb s3://warehouse || true; aws s3 mb s3://landing || true; aws s3 ls"]
+
+  iceberg-rest:
+    image: apache/iceberg-rest-fixture:1.10.1
+    depends_on: { create-buckets: { condition: service_completed_successfully } }
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${AWS_REGION}
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://rustfs:9000
+      CATALOG_S3_PATH__STYLE__ACCESS: "true"
+      CATALOG_URI: jdbc:sqlite:file:/home/iceberg/iceberg.db
+    volumes: [catalog-data:/home/iceberg]   # path ของ user iceberg (uid 1000) volume จึงได้สิทธิ์เขียน
+    ports: ["8181:8181"]
+
+  trino:
+    image: trinodb/trino:latest            # ทำงานได้แล้วค่อยล็อกเลขเวอร์ชัน
+    depends_on:
+      iceberg-rest: { condition: service_healthy }
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${AWS_REGION}
+    ports: ["8080:8080"]
+    volumes: ["./trino/catalog:/etc/trino/catalog"]
+
+  spark:
+    image: spark:3.5.8-java17-python3
+    command: ["sleep", "infinity"]         # รันค้างไว้ แล้ว exec เข้าไปสั่ง job
+    depends_on:
+      iceberg-rest: { condition: service_healthy }
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${AWS_REGION}
+    volumes:
+      - ./spark/conf/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+      - ./spark/jobs:/opt/project/jobs
+      - spark-work:/opt/spark/work-dir     # เป็นของ user spark (uid 185) และเก็บ jar cache (.ivy2) ข้ามการสร้าง container ใหม่
+    ports: ["4040:4040"]
+
+volumes:
+  rustfs-data:
+  catalog-data:
+  spark-work:

@@ -69,7 +69,7 @@ logistics-lakehouse/
 └── docs/                 # decisions.md, diagram, benchmark
 ```
 
-- [ ] ใส่ `data/` และ `.env` ใน `.gitignore` ตั้งแต่ commit แรก
+- [x] ใส่ `data/` และ `.env` ใน `.gitignore` ตั้งแต่ commit แรก
 - [ ] เริ่มเขียน `docs/decisions.md`
 
 **เสร็จเมื่อ:** push repo ที่มีโครงนี้ขึ้น GitHub แล้ว
