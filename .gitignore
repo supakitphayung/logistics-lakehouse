@@ -1,7 +1,35 @@
 # secrets
 .env
+.env.*
+!.env.example
 
 # local data
 data/
 
+# Python / Jupyter
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Spark run outside Docker (local pyspark)
+spark-warehouse/
+metastore_db/
+derby.log
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/.user.yml
+
+# Airflow
+airflow/logs/
+
+# OS / editor
 .DS_Store
+.idea/
+
+# docs
+docs
+docs/progress.md
