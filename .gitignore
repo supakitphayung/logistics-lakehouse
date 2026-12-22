@@ -32,3 +32,6 @@ airflow/logs/
 
 # docs
 docs/progress.md
+
+.venv-dbt/
+dbt/.gitkeep

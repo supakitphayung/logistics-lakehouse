@@ -116,10 +116,25 @@
 
 ## D16 · shipment ที่ `picked_up` หลัง `delivered`: ติด flag ไม่ตัดทิ้ง
 
-- **อาการ:** profiling (ส่วนที่ 10) เจอ 335 shipment ที่ `picked_up` เกิดหลัง `delivered` มาจาก timestamp ของ Olist ต้นฉบับ ไม่ได้ฉีดเอง จึงไม่อยู่ใน `truth.parquet`
+- **อาการ:** profiling (ส่วนที่ 10) เจอ shipment ที่ `picked_up` เกิดหลัง `delivered` มาจาก timestamp ของ Olist ต้นฉบับ ไม่ได้ฉีดเอง จึงไม่อยู่ใน `truth.parquet`
+- **ตัวเลข:** anomaly จริง (`picked_up_ts > delivered_ts`) = **263 shipment** · อีก 112 มีเวลาเท่ากันพอดี ไม่นับเป็น anomaly (ระยะเวลา = 0 ถูกต้องแล้ว)
+  - notebook นับได้ 335 เพราะเรียงตาม `event_ts` แล้วเทียบแถวก่อนหน้า กรณีเวลาเท่ากันลำดับเป็นแบบสุ่ม ตัวเลขจึงไม่แน่นอน (บน staging ได้ 340)
+  - shipment ที่ลำดับผิดไม่มี event `in_transit` (generator กรองออก) ลำดับจึงผิดได้แบบเดียว: `picked_up` กับ `delivered`
 - **ตัดสินใจ:** เก็บไว้และติด flag `is_sequence_anomaly` ระดับ shipment
   - ระยะเวลาแต่ละขั้น (เช่น `picked_up → delivered`) ของ shipment ที่มี flag ให้เป็น null ไม่เอามาเฉลี่ย
   - `is_late` และ on-time rate ยังนับ เพราะใช้แค่ `delivered` เทียบ `promised_ts`
 - **ทำที่ gold (dbt `fact_shipments`) ไม่ใช่ silver:** ต้องเห็นทุก event ของ shipment ก่อนถึงจะรู้ว่าลำดับผิด แต่ silver รับทีละ `arrival_dt` ด้วย `MERGE ... WHEN NOT MATCHED` จึงย้อนไปแก้แถวที่ลงไปแล้วไม่ได้ (D12) และไม่ต้อง rebuild silver
 - **ไม่ส่ง quarantine:** แถวพวกนี้ไม่ได้เสีย แค่ลำดับเวลาผิด และ recall ที่วัดไว้จะไม่เปลี่ยน
 - **ไม่ตัดใน generator:** ต่างจากกรณี event ก่อนสั่งซื้อที่ตัดใน `generator/generate.py` ตรงที่อันนี้ใช้เป็นตัวอย่างใน README ว่า profiling เจอปัญหาที่ไม่มีใครบอกไว้ก่อน
+
+## D17 · Iceberg REST catalog (SQLite): เปิด WAL + busy_timeout
+
+- **อาการ:** dbt สร้าง view และ table ผ่าน Trino ไม่ได้ (`ICEBERG_CATALOG_ERROR` / `ICEBERG_COMMIT_ERROR` 500) log ของ `iceberg-rest` บอกว่า `SQLITE_BUSY: database is locked`
+- **สาเหตุ:** SQLite ให้เขียนได้ทีละ connection และค่าเริ่มต้นคือ error ทันทีถ้ามีคนเขียนอยู่ Spark ส่ง request ไปที่ catalog ทีละอัน จึงไม่เจอ แต่ Trino ส่งหลายอันพร้อมกัน (เช่น commit ตารางไปพร้อมกับเช็กว่ามี view ชื่อเดียวกันไหม)
+- **ตัดสินใจ:** `CATALOG_URI: jdbc:sqlite:file:/home/iceberg/iceberg.db?journal_mode=WAL&busy_timeout=10000`
+  - `journal_mode=WAL`: อ่านได้ระหว่างที่มีคนเขียน
+  - `busy_timeout=10000`: รอได้นานสุด 10 วินาที แทนที่จะ error ทันที
+- **ผล:** dbt สร้าง table ใน `iceberg.gold` ได้ (staging, fact, dim, mart) และข้อมูลเดิมใน catalog ไม่หาย เพราะอยู่บน volume
+- **view:** `dbt_project.yml` ตั้ง staging เป็น `view` แต่ ณ 2026-12-22 `stg_shipment_events` ยังเป็น table จากการรันครั้งก่อน ต้องรัน `dbt run --select stg_shipment_events` เพื่อยืนยันว่าหลังเปิด WAL สร้าง view ได้ ถ้ายังไม่ได้ ให้ใช้ `table` ต่อไป
+- commit ที่ล้มไปตอน `SQLITE_BUSY` ทิ้งไฟล์ข้อมูลไว้ใน `s3://warehouse/gold/` ไฟล์พวกนี้ไม่เป็นอันตราย และจะลบด้วย `remove_orphan_files` ในวันที่ 7
+- **ระยะยาว:** ถ้า catalog ยังล็อกอีก ให้ย้ายไปใช้ Postgres (ต้องตั้งในวันที่ 5 อยู่แล้วสำหรับ `dq_results`)

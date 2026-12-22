@@ -1,0 +1,13 @@
+name: lakehouse
+version: "1.0.0"
+profile: lakehouse
+model-paths: ["models"]
+seed-paths: ["seeds"]
+models:
+  lakehouse:      
+    staging:         
+      +materialized: view
+    gold:
+      +materialized: table
+    marts:
+      +materialized: table

@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: silver            # ชื่อที่ใช้ใน source('silver', ...)
+    database: iceberg       # catalog ของ Trino
+    schema: silver
+    tables:
+      - name: shipment_events
