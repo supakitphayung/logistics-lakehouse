@@ -59,3 +59,67 @@
 
 - `make up && make smoke` คือเกณฑ์ว่า stack ทำงานได้ (Spark เขียน → Trino อ่านได้ 2 แถว)
 - `make smoke` รันซ้ำได้ (ลบตารางก่อนสร้างและหลังทดสอบ) และคืน exit code 1 เมื่อล้ม จึงใช้ใน CI ได้ตรงๆ
+
+## D9 · ขนาดและช่วงของข้อมูลจำลอง: scale 14, 90 วัน, Olist ม.ค. 2017 – ส.ค. 2018
+
+- **scale 14 (ไม่ใช่ 12 ตามไกด์):** event ที่ยังไม่เกิด ณ วันตัด (`--end`) ถูกตัดทิ้ง จึงต้องขยายมากขึ้นเพื่อให้ได้ ~5M event
+- **90 วัน (ไม่ใช่ 30):** shipment ใช้เวลาหลายวันกว่าจะ delivered ถ้าหน้าต่างสั้น event ช่วงท้ายจะหายไปราว 40%
+- **ตัดปี 2016 และหลัง ส.ค. 2018:** ข้อมูล Olist ช่วงนั้นบางมาก ทำให้มีวันที่ไม่มีไฟล์ และกองอยู่ที่ขอบหน้าต่าง
+- **ผลข้างเคียง:** วันแรกๆ ของหน้าต่างมี event น้อย (warm-up) เพราะ order ที่ซื้อก่อนวันเริ่มไม่อยู่ในชุดข้อมูล ไม่ใช่ข้อมูลหาย
+
+## D10 · แยกไฟล์ landing ตาม `arrival_dt` ไม่ใช่ `event_ts`
+
+- ไฟล์รายวันแทน "สิ่งที่ระบบต้นทางส่งมาในวันนั้น" event ที่มาช้า หรือถูกส่งซ้ำ จึงอยู่ในไฟล์ของวันที่มาถึง ไม่ใช่วันที่เกิด
+- bronze partition ตาม `arrival_dt` (1 ไฟล์ = 1 partition) ส่วน silver partition ตาม `days(event_ts)` (วันที่เกิดจริง ซึ่งเป็นสิ่งที่ query ใช้ filter)
+
+## D11 · Bronze อ่านทีละไฟล์และตรวจ schema ก่อนโหลด
+
+- **อาการ:** อ่านโฟลเดอร์ landing ทั้งก้อน Spark ใช้ schema ของไฟล์เดียว ได้ `status` = null 87,603 แถว และ `courier_id` หายไป โดยไม่มี error
+- **ตัดสินใจ:** อ่านทีละวันแล้วผ่าน `fix_drift` ซึ่งรู้จัก drift ที่เคยเจอ (rename `event_status`, คอลัมน์ `courier_id`) ถ้าเจอคอลัมน์ที่ไม่รู้จักให้ล้มทันที
+- **รันซ้ำได้:** เขียนด้วย `overwritePartitions()` partition ของวันนั้นถูกแทนที่ใน commit เดียว (ไฟล์เก่ายังอยู่บน S3 จนกว่าจะ `expire_snapshots`)
+
+## D12 · Silver ใช้ `MERGE INTO ... WHEN NOT MATCHED` ไม่ใช่ append หรือ overwrite
+
+- silver partition ตาม `event_ts` แถวจาก 1 วันของ bronze จึงกระจายหลาย partition `overwritePartitions()` จะลบข้อมูลวันเก่าที่ไม่เกี่ยวทิ้ง
+- MERGE ด้วย `event_id`: ซ้ำข้ามวัน (redelivered) ถูกข้าม, มาช้า (late event) ถูก insert ลง partition ของวันที่เกิด, รันซ้ำไม่ซ้อน
+- ซ้ำภายในวันเดียวกันต้อง `dedupe` ก่อน ไม่งั้น MERGE ล้มเพราะต้นทางมี key ซ้ำ
+- **ข้อจำกัด:** ต้องรันเรียงวัน และแก้ logic แล้วต้อง rebuild (DROP ... PURGE แล้วรันใหม่) เพราะ MERGE ไม่อัปเดตแถวที่มีอยู่แล้ว
+- dedupe ด้วย key ไม่ใช่ทุกคอลัมน์: profiling เจอแถวซ้ำวัน 2026-11-18 ที่ต่างกันแค่ `courier_id`
+
+## D13 · กติกาของ silver: ซ่อมได้ก็ซ่อม ซ่อมไม่ได้ส่ง quarantine
+
+| ปัญหา | การจัดการ |
+|---|---|
+| status ตัวพิมพ์ใหญ่ / มีช่องว่าง / สะกดผิด | normalize เป็น 5 ค่ามาตรฐาน |
+| `seller_state` null | เติมจาก seller เดียวกัน (profiling ยืนยันว่า seller 1 ราย = 1 รัฐ) |
+| `shipment_id` null | quarantine (`dq_reason = null_shipment_id`) |
+| status ที่แก้ไม่ได้ หรือ null | quarantine (`dq_reason = invalid_status`) |
+
+- `shipment_id` เติมจาก `"S" + order_id` ได้ (profiling ยืนยัน) แต่เลือก quarantine เพื่อให้เห็นเส้นทางของแถวที่ซ่อมไม่ได้ ถ้าเปลี่ยนใจให้ย้ายไปเป็นการซ่อม
+
+## D14 · pytest รันใน container ของ Spark
+
+- เครื่อง dev มี Java 23 ซึ่ง Spark 3.5 ไม่รองรับ จึงรัน pytest ด้วย python3 + pyspark ที่มากับ image (`make test`)
+- pytest ลงไว้ที่ `/opt/spark/work-dir/pylib` บน volume จึงไม่หายตอน recreate container
+- CI ใช้ `actions/setup-java` (17) + `pip install pyspark==3.5.*` แทน
+
+## D15 · จำกัด RAM ของ Trino: heap 2.5 GB, container 3.5 GB
+
+- **อาการ:** Trino ตาย (exit 137 = OOM kill) ตอน Spark รัน silver และ pytest พร้อมกัน
+- **สาเหตุ:** image ของ Trino ตั้ง `-XX:MaxRAMPercentage=80` คือใช้ heap ได้ 80% ของ RAM ที่ container เห็น ซึ่งถ้าไม่จำกัดคือ RAM ทั้ง Docker VM (~7.6 GB) ส่วน Spark driver ใช้อีก 2 GB
+- **ลองแล้วไม่พอ:** ใส่แค่ `mem_limit: 3g` → heap 80% = 2.4 GB + หน่วยความจำนอก heap (metaspace, thread, buffer) เกิน 3 GB ก็ยังโดน kill
+- **ตัดสินใจ:**
+  - `trino/jvm.config` กำหนด heap ตายตัว `-Xmx2560M` (ที่เหลือเหมือน default ของ image)
+  - `mem_limit: 3584m` เหลือ ~1 GB ให้ส่วนนอก heap
+  - `trino/config.properties`: `query.max-memory-per-node=1200MB` (default 30% ของ heap ไม่พอสำหรับ `count(DISTINCT)` หลายคอลัมน์บน 5M แถว)
+- **ถ้าข้อมูลใหญ่ขึ้น (วันที่ 7):** เพิ่ม RAM ให้ Docker แล้วขยับ 3 ค่านี้ตามกัน
+
+## D16 · shipment ที่ `picked_up` หลัง `delivered`: ติด flag ไม่ตัดทิ้ง
+
+- **อาการ:** profiling (ส่วนที่ 10) เจอ 335 shipment ที่ `picked_up` เกิดหลัง `delivered` มาจาก timestamp ของ Olist ต้นฉบับ ไม่ได้ฉีดเอง จึงไม่อยู่ใน `truth.parquet`
+- **ตัดสินใจ:** เก็บไว้และติด flag `is_sequence_anomaly` ระดับ shipment
+  - ระยะเวลาแต่ละขั้น (เช่น `picked_up → delivered`) ของ shipment ที่มี flag ให้เป็น null ไม่เอามาเฉลี่ย
+  - `is_late` และ on-time rate ยังนับ เพราะใช้แค่ `delivered` เทียบ `promised_ts`
+- **ทำที่ gold (dbt `fact_shipments`) ไม่ใช่ silver:** ต้องเห็นทุก event ของ shipment ก่อนถึงจะรู้ว่าลำดับผิด แต่ silver รับทีละ `arrival_dt` ด้วย `MERGE ... WHEN NOT MATCHED` จึงย้อนไปแก้แถวที่ลงไปแล้วไม่ได้ (D12) และไม่ต้อง rebuild silver
+- **ไม่ส่ง quarantine:** แถวพวกนี้ไม่ได้เสีย แค่ลำดับเวลาผิด และ recall ที่วัดไว้จะไม่เปลี่ยน
+- **ไม่ตัดใน generator:** ต่างจากกรณี event ก่อนสั่งซื้อที่ตัดใน `generator/generate.py` ตรงที่อันนี้ใช้เป็นตัวอย่างใน README ว่า profiling เจอปัญหาที่ไม่มีใครบอกไว้ก่อน

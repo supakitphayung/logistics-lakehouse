@@ -31,5 +31,4 @@ airflow/logs/
 .idea/
 
 # docs
-docs
 docs/progress.md

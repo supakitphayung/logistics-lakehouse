@@ -3,7 +3,12 @@ COMPOSE := docker compose
 SPARK_SQL := $(COMPOSE) exec -T spark /opt/spark/bin/spark-sql
 TRINO := $(COMPOSE) exec -T trino trino
 PY := .venv/bin/python
+SPARK_SUBMIT := $(COMPOSE) exec -T spark /opt/spark/bin/spark-submit
+# pytest ลงไว้บน volume spark-work (ไม่หายตอน recreate container) + ให้ python3 ใน container หา pyspark เจอ
+SPARK_PYPATH := /opt/spark/work-dir/pylib:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
 
+# ช่วงวันของ bronze/silver เช่น make silver START=2026-09-15 END_DT=2026-12-13 (ไม่ใส่ END_DT = วันเดียว; END ใช้กับ generator)
+START ?=
 # generator: เปลี่ยนได้ตอนเรียก เช่น make generate SCALE=12 END=2026-12-14
 SCALE ?= 14
 DAYS ?= 90
@@ -11,7 +16,7 @@ SEED ?= 42
 END ?= $(shell date -u +%F)
 
 .DEFAULT_GOAL := help
-.PHONY: help venv up down ps logs smoke generate validate upload trino spark-sql pyspark s3-ls nuke
+.PHONY: help venv up down ps logs smoke generate validate upload bronze silver recall test trino spark-sql pyspark s3-ls nuke
 
 help: ## แสดงคำสั่งทั้งหมด
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -56,6 +61,23 @@ upload: ## sync data/landing ขึ้น s3://landing/ (ไฟล์ที่�
 	$(COMPOSE) run --rm -v "$(CURDIR)/data/landing:/landing:ro" --entrypoint aws create-buckets \
 	  s3 sync /landing s3://landing/ --delete --only-show-errors
 	@$(MAKE) --no-print-directory s3-ls b=landing | tail -n 3
+
+bronze: ## landing → bronze เช่น make bronze START=2026-09-15 END_DT=2026-12-13
+	@test -n "$(START)" || { echo "ต้องใส่ START=YYYY-MM-DD"; exit 1; }
+	$(SPARK_SUBMIT) /opt/project/jobs/bronze_shipments.py --start $(START) $(if $(END_DT),--end $(END_DT))
+
+silver: ## bronze → silver + quarantine (รันเรียงวัน) เช่น make silver START=... END_DT=...
+	@test -n "$(START)" || { echo "ต้องใส่ START=YYYY-MM-DD"; exit 1; }
+	$(SPARK_SUBMIT) /opt/project/jobs/silver_shipments.py --start $(START) $(if $(END_DT),--end $(END_DT))
+
+recall: ## เทียบ silver + quarantine กับเฉลย → recall แยกตามชนิด dirty data
+	@$(SPARK_SUBMIT) /opt/project/jobs/recall.py 2>/dev/null | sed -n '/^=====/,/^=====/p'
+
+test: ## pytest ฟังก์ชัน transform (รันใน container spark)
+	@$(COMPOSE) exec -T spark bash -c '\
+	  export PYTHONPATH=$(SPARK_PYPATH); \
+	  python3 -c "import pytest" 2>/dev/null || pip install -q --no-cache-dir --target /opt/spark/work-dir/pylib pytest; \
+	  python3 -m pytest -q -p no:cacheprovider /opt/project/tests'
 
 trino: ## เปิด Trino CLI
 	$(COMPOSE) exec trino trino
