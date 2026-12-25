@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: mart_on_time_rate
+    description: >-
+      On-time delivery by seller and customer state, delivered shipments only.
+      One row per (seller_id, customer_state). To get a rate at any other level, sum the counts
+      first: 1 - sum(n_late) / sum(n_delivered). Never average on_time_rate across rows.
+      Filter out small groups (e.g. sum(n_delivered) >= 100) before ranking sellers.
+    columns:
+      - name: seller_id
+        description: Seller key. Foreign key to dim_seller.
+      - name: seller_state
+        description: Two-letter state code (UF) of the seller.
+      - name: seller_region
+        description: Macro-region of the seller's state.
+      - name: customer_state
+        description: Two-letter state code (UF) of the customer (destination). Foreign key to dim_customer.
+      - name: customer_region
+        description: Macro-region of the customer's state.
+      - name: n_delivered
+        description: Number of delivered shipments in this group. Denominator of on_time_rate.
+      - name: n_late
+        description: Number of those shipments delivered after promised_ts.
+      - name: on_time_rate
+        description: 1 - n_late / n_delivered, between 0 and 1. Not additive; recompute from the counts when grouping.
+      - name: avg_hours_total
+        description: Average hours from order to delivery. Excludes shipments with no created_ts.
+      - name: avg_hours_pickup_to_delivered
+        description: Average hours from pickup to delivery. Excludes sequence anomalies (D16).
+      - name: n_sequence_anomaly
+        description: Number of shipments in this group where pickup is recorded after delivery.

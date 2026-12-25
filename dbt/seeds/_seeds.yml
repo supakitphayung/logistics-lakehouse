@@ -1,0 +1,13 @@
+version: 2
+
+seeds:
+  - name: br_states
+    description: The 27 Brazilian federative units (26 states plus the Federal District) with their macro-region.
+    columns:
+      - name: state
+        description: Two-letter state code (UF), e.g. SP. Primary key.
+        data_tests: [unique, not_null]
+      - name: state_name
+        description: Full state name.
+      - name: region
+        description: Macro-region (Norte, Nordeste, Centro-Oeste, Sudeste, Sul).

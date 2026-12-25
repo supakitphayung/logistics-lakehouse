@@ -2,7 +2,19 @@ version: 2
 
 sources:
   - name: silver            # ชื่อที่ใช้ใน source('silver', ...)
+    description: Cleaned shipment events written by Spark (bronze → silver). dbt reads it but never writes to it.
     database: iceberg       # catalog ของ Trino
     schema: silver
     tables:
       - name: shipment_events
+        description: >-
+          One row per shipment status change, deduplicated on event_id.
+          Status values are normalized, missing seller_state is filled from the same seller,
+          and rows that could not be repaired (null shipment_id, unknown status) are in
+          silver.shipment_events_quarantine instead. Late events are merged into the
+          partition of the day they happened (day(event_ts)).
+        config:
+          loaded_at_field: ingested_at      # เวลาที่ bronze โหลด (ไม่ใช่ event_ts: event มาช้าจะทำให้ดูเก่ากว่าจริง)
+          freshness:
+            warn_after:  {count: 1, period: day}
+            error_after: {count: 2, period: day}

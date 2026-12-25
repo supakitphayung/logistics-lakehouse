@@ -3,11 +3,20 @@ version: "1.0.0"
 profile: lakehouse
 model-paths: ["models"]
 seed-paths: ["seeds"]
+test-paths: ["tests"]
 models:
-  lakehouse:      
+  lakehouse:
+    +persist_docs:      # เขียน description ลงเป็น COMMENT ของตาราง/คอลัมน์ใน Trino ด้วย ไม่ใช่แค่ใน dbt docs
+      relation: true
+      columns: true
     staging:         
       +materialized: view
     gold:
       +materialized: table
     marts:
       +materialized: table
+seeds:
+  lakehouse:
+    +persist_docs:
+      relation: true
+      columns: true

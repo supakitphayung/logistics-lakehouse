@@ -135,6 +135,23 @@
   - `journal_mode=WAL`: อ่านได้ระหว่างที่มีคนเขียน
   - `busy_timeout=10000`: รอได้นานสุด 10 วินาที แทนที่จะ error ทันที
 - **ผล:** dbt สร้าง table ใน `iceberg.gold` ได้ (staging, fact, dim, mart) และข้อมูลเดิมใน catalog ไม่หาย เพราะอยู่บน volume
-- **view:** `dbt_project.yml` ตั้ง staging เป็น `view` แต่ ณ 2026-12-22 `stg_shipment_events` ยังเป็น table จากการรันครั้งก่อน ต้องรัน `dbt run --select stg_shipment_events` เพื่อยืนยันว่าหลังเปิด WAL สร้าง view ได้ ถ้ายังไม่ได้ ให้ใช้ `table` ต่อไป
+- **view:** หลังเปิด WAL สร้าง staging เป็น `view` ได้แล้ว (ยืนยัน 2026-12-25: `SHOW CREATE VIEW iceberg.gold.stg_shipment_events`)
+- **หลังเปลี่ยน materialization (table ↔ view):** `dbt test` ล้มแบบสุ่มด้วย `TABLE_NOT_FOUND` และแต่ละรอบล้มคนละ test log ของ `iceberg-rest` บอกว่ายังมีคนขอโหลด metadata ของ table ตัวเก่าที่ถูกลบไปแล้ว (`Location does not exist: .../stg_shipment_events-d91fdccb.../metadata/...`) ทั้งที่ catalog บันทึกเป็น VIEW ถูกต้อง
+  - แก้: `docker compose restart iceberg-rest trino` เพื่อล้าง cache แล้วผ่านทั้งหมด (`PASS=21 WARN=1 ERROR=0`) โดยใช้ `threads: 4` เหมือนเดิม
+  - สรุป: เป็น cache ค้าง ไม่ใช่ปัญหาของการรันพร้อมกัน ถ้าเปลี่ยน materialization อีก ให้ restart สองตัวนี้
+- **เขียนพร้อมกันไม่ได้ (2026-12-25):** `dbt build` ที่ `threads: 4` สร้างตารางล้มไป 4 model (`SQLITE_BUSY_SNAPSHOT` / rename `__dbt_backup` ไม่สำเร็จ) ใน WAL mode connection ที่เริ่มอ่านไว้แล้วจะ upgrade ไปเขียนไม่ได้ถ้ามีคนอื่นเขียนก่อน และ `busy_timeout` ช่วยไม่ได้
+  - commit ที่ล้มทำให้ cache ค้างอีก (`dim_customer` อ่านไม่ได้ ทั้งที่ catalog ชี้ไปที่ไฟล์ที่มีอยู่จริง) restart `iceberg-rest` + `trino` แล้วหาย
+  - **ตัดสินใจ:** `threads: 1` ใน `dbt/profiles.yml` build ทั้งหมดยังใช้ราว 1 นาที
+  - สรุป: อ่านพร้อมกันได้ (test) แต่เขียนพร้อมกันไม่ได้ ทางแก้ระยะยาวคือย้าย catalog ไป Postgres (พิจารณาตอนวันที่ 5)
 - commit ที่ล้มไปตอน `SQLITE_BUSY` ทิ้งไฟล์ข้อมูลไว้ใน `s3://warehouse/gold/` ไฟล์พวกนี้ไม่เป็นอันตราย และจะลบด้วย `remove_orphan_files` ในวันที่ 7
 - **ระยะยาว:** ถ้า catalog ยังล็อกอีก ให้ย้ายไปใช้ Postgres (ต้องตั้งในวันที่ 5 อยู่แล้วสำหรับ `dq_results`)
+
+## D18 · `fact_shipments.created_ts` null ได้: test เป็น warn
+
+- **อาการ:** test `not_null` บน `created_ts` ไม่ผ่าน 4,020 shipment
+- **สาเหตุ:** event `created` ของ shipment เหล่านี้มี `shipment_id` เป็น null จึงถูกส่งไป quarantine (D13) แต่ event อื่นของ shipment เดียวกันผ่านเข้า silver ตามปกติ
+  - ตัวเลขเข้ากัน: event null_shipment_id 15,179 × สัดส่วน event `created` ~27% ≈ 4,100
+- **ตัดสินใจ:** ตั้ง `severity: warn`: test ยังรายงานจำนวนทุกครั้ง แต่ไม่ทำให้ pipeline หยุด
+- **ผลกระทบ:** `hours_to_pickup` / `hours_total` ของ shipment เหล่านี้เป็น null และ join กับ `dim_date` ผ่าน `created_ts` ไม่ได้
+- **ไม่ซ่อมที่ gold** (เช่นดึงจาก quarantine) เพราะ gold ไม่ควรอ่าน quarantine ถ้าต้องการข้อมูลครบ ให้ไปซ่อมที่ silver (เติม `shipment_id = "S" + order_id`) แล้ว rebuild
+- **ยังไม่ได้ตรวจ:** shipment น้อยกว่า order 164 รายการ อาจมาจากสาเหตุเดียวกัน (order ที่มีแค่ event `created` แล้วโดนส่ง quarantine)

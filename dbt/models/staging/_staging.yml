@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: stg_shipment_events
+    description: >-
+      One row per shipment status change (event). A thin 1:1 view over silver.shipment_events
+      that drops technical columns (schema_version, source_file). All downstream models read
+      from here, not from silver directly.
+    columns:
+      - name: event_id
+        description: Unique event key, built as order_id + ':' + status. One shipment has at most one event per status.
+        data_tests: [unique, not_null]     # silver dedupe แล้ว ต้องไม่ซ้ำ
+      - name: shipment_id
+        description: Shipment key ('S' + order_id). One order has exactly one shipment.
+        data_tests: [not_null]             # null ถูกส่งไป quarantine แล้ว
+      - name: order_id
+        description: Order key. Olist order_id plus a 3-digit copy suffix, because the Olist data was scaled up 14x.
+      - name: status
+        description: >-
+          Shipment status after this event: created, picked_up, in_transit, delivered or cancelled.
+          Normal flow is created → picked_up → in_transit → delivered; cancelled ends the flow early.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [created, picked_up, in_transit, delivered, cancelled]
+      - name: event_ts
+        description: When the status change happened (UTC). in_transit times are synthetic (Olist has no such step).
+        data_tests: [not_null]
+      - name: seller_id
+        description: Seller that ships the order (Olist seller_id). For multi-seller orders, the seller of the first item.
+      - name: seller_state
+        description: Two-letter Brazilian state code (UF) of the seller, e.g. SP. Filled in silver when missing.
+      - name: customer_state
+        description: Two-letter Brazilian state code (UF) of the customer, i.e. the delivery destination.
+      - name: n_items
+        description: Number of items in the order.
+      - name: order_value
+        description: Order value in BRL, item prices plus freight.
+      - name: promised_ts
+        description: Delivery date promised to the customer (UTC). A shipment is late if delivered after this.
+      - name: courier_id
+        description: Courier that handled the event. Only in landing files from 2026-11-18 on (schema drift); null for earlier events.
+      - name: arrival_dt
+        description: Day the event arrived in the landing zone. Can be 1-3 days after event_ts for late events.
+      - name: ingested_at
+        description: When the bronze job loaded this event (UTC). Used for source freshness.

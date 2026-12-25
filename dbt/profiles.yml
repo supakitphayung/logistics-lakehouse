@@ -10,4 +10,4 @@ lakehouse:            # ชื่อ profile ต้องตรงกับ prof
       http_scheme: http
       database: iceberg # = catalog ของ Trino
       schema: gold      # schema ที่ตารางจะถูกสร้าง
-      threads: 4
+      threads: 1         # SQLite catalog เขียนพร้อมกันไม่ได้ (D17)

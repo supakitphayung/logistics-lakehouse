@@ -1,0 +1,130 @@
+version: 2
+
+models:
+  - name: fact_shipments
+    description: >-
+      One row per shipment, built by pivoting stg_shipment_events (one timestamp column per status).
+      Use it for delivery performance questions: is_late, time spent in each step, current status.
+      Join to dim_seller on seller_id, dim_customer on customer_state, and dim_date on
+      cast(created_ts as date). Data covers 90 days ending 2026-12-13; shipments still on the
+      way at that point have no delivered_ts yet.
+    columns:
+      - name: shipment_id
+        description: Shipment key ('S' + order_id). Primary key.
+        data_tests: [unique, not_null]     # 1 แถว = 1 shipment
+      - name: order_id
+        description: Order key (Olist order_id plus a 3-digit copy suffix).
+      - name: seller_id
+        description: Seller that ships the order. Foreign key to dim_seller.
+        data_tests:
+          - not_null
+          - relationships:                 # ทุก seller ใน fact ต้องมีใน dim
+              arguments:
+                to: ref('dim_seller')
+                field: seller_id
+      - name: seller_state
+        description: Two-letter state code (UF) of the seller, copied from the events for convenience.
+      - name: customer_state
+        description: Two-letter state code (UF) of the customer, i.e. the destination. Foreign key to dim_customer.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_state
+      - name: n_items
+        description: Number of items in the order.
+      - name: order_value
+        description: Order value in BRL, item prices plus freight.
+      - name: created_ts
+        description: >-
+          When the order was placed (UTC). Null for 4,020 shipments whose created event was
+          sent to quarantine because its shipment_id was missing (D18).
+        data_tests:
+          - not_null:
+              config:
+                severity: warn   # 4,020 shipment ไม่มี created: event อยู่ใน quarantine (null_shipment_id) ดู D13
+      - name: picked_up_ts
+        description: When the courier picked up the parcel (UTC). Null if not picked up yet or cancelled.
+      - name: in_transit_ts
+        description: When the parcel was marked in transit (UTC). Synthetic, because Olist has no such step.
+      - name: delivered_ts
+        description: When the parcel reached the customer (UTC). Null if not delivered yet or cancelled.
+      - name: cancelled_ts
+        description: When the order was cancelled (UTC). Null if not cancelled.
+      - name: promised_ts
+        description: Delivery date promised to the customer (UTC).
+      - name: current_status
+        description: >-
+          Latest status reached: delivered, cancelled, in_transit, picked_up or created.
+          Based on which timestamps exist, not on event order.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [created, picked_up, in_transit, delivered, cancelled]
+      - name: is_late
+        description: >-
+          True if delivered after promised_ts. Null when not delivered yet or cancelled, because the
+          outcome is not known; do not treat null as on time.
+        data_tests:
+          - not_null:
+              config:
+                where: "current_status = 'delivered'"   # null ได้ถ้ายังไม่ส่งถึง
+      - name: hours_to_pickup
+        description: Hours from created_ts to picked_up_ts. Null if either is missing or is_sequence_anomaly is true.
+      - name: hours_pickup_to_delivered
+        description: Hours from picked_up_ts to delivered_ts. Null if either is missing or is_sequence_anomaly is true.
+      - name: hours_total
+        description: Hours from created_ts to delivered_ts. Kept even when is_sequence_anomaly is true.
+      - name: is_sequence_anomaly
+        description: >-
+          True if picked_up_ts is later than delivered_ts (263 shipments). Comes from the Olist source
+          data, not injected. Step durations are null for these rows, but is_late still counts (D16).
+
+  - name: dim_seller
+    description: One row per seller, with state and region. Built from stg_shipment_events and the br_states seed.
+    columns:
+      - name: seller_id
+        description: Seller key (Olist seller_id). Primary key.
+        data_tests: [unique, not_null]
+      - name: seller_state
+        description: Two-letter state code (UF) of the seller. Each seller is in exactly one state.
+      - name: seller_state_name
+        description: Full state name, e.g. São Paulo.
+      - name: seller_region
+        description: Brazilian macro-region of the seller's state (Norte, Nordeste, Centro-Oeste, Sudeste, Sul).
+        data_tests: [not_null]
+      - name: first_seen_ts
+        description: Earliest event of this seller in the data (UTC). Not the date the seller joined.
+
+  - name: dim_customer
+    description: >-
+      One row per customer state. The data has no customer id, so customer analysis is only
+      possible at state level.
+    columns:
+      - name: customer_state
+        description: Two-letter state code (UF) of the customer. Primary key.
+        data_tests: [unique, not_null]
+      - name: customer_state_name
+        description: Full state name, e.g. Bahia.
+      - name: customer_region
+        description: Brazilian macro-region of the state (Norte, Nordeste, Centro-Oeste, Sudeste, Sul).
+        data_tests: [not_null]
+
+  - name: dim_date
+    description: One row per day, from the first event to the latest promised date. Join on cast(<timestamp> as date).
+    columns:
+      - name: date_day
+        description: Calendar date. Primary key.
+        data_tests: [unique, not_null]
+      - name: year
+        description: Calendar year.
+      - name: month
+        description: Month number, 1-12.
+      - name: day_of_month
+        description: Day of the month, 1-31.
+      - name: day_of_week
+        description: ISO day of week, 1 = Monday to 7 = Sunday.
+      - name: day_name
+        description: English day name, e.g. Monday.
+      - name: is_weekend
+        description: True on Saturday and Sunday.
